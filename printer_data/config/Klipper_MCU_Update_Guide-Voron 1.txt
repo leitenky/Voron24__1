@@ -1,0 +1,121 @@
+KLIPPER MCU UPDATE GUIDE
+MainsailOS | RP2040 CAN toolhead + BTT Octopus STM32F446
+Based on the December 5, 2026 update
+
+1. PREPARATION
+Finish any print, cool heaters, and back up printer_data/config.
+For Octopus DFU, power down and safely disconnect heater outputs and
+bed heater control before entering bootloader mode. Some Octopus
+boards can activate outputs in DFU. Do not work on live wiring.
+Update Klipper host through Mainsail Update Manager if required.
+SSH into the Pi, then:
+  sudo systemctl stop klipper
+  cd ~/klipper
+  git describe --always --tags --dirty
+
+2. RP2040 TOOLHEAD (CAN)
+UUID: 4162d47bf5d5
+Menuconfig settings:
+  Extra low-level options: enabled
+  Architecture: Raspberry Pi RP2040/RP235x; processor RP2040
+  Bootloader offset: 16 KiB
+  Communication: CAN bus
+  CAN RX: gpio1; CAN TX: gpio0 (NOT gpio4/gpio5)
+  CAN bitrate: 1000000
+  Startup pins: !gpio5,!gpio19,!gpio24
+The startup pins and offset are from the prior build; verify against
+known-good backup and board documentation. Exact board revision unknown.
+
+If a known-good configuration backup exists, restore it:
+  cd ~/klipper
+  cp ~/firmware-backups/toolhead/klipper.config .config
+Otherwise use make menuconfig to enter the settings above.
+  make clean
+  make menuconfig
+Save and exit, then:
+  make -j4
+  grep -E 'CANBUS|FLASH_START|INITIAL_PINS' .config
+Check RX=1, TX=0, bitrate=1000000 before proceeding.
+  python3 ~/klipper/lib/katapult/flashtool.py -i can0 -f ~/klipper/out/klipper.bin -u 4162d47bf5d5
+If script path changes, locate it:
+  find ~ -name flashtool.py -o -name flash_can.py 2>/dev/null
+Standalone Katapult may use ~/katapult/scripts/flashtool.py.
+After successful flash, with Klipper stopped:
+  ~/klippy-env/bin/python ~/klipper/scripts/canbus_query.py can0
+  ip -details -statistics link show can0
+Expect the UUID if unassigned and a healthy CAN interface.
+Save the working configuration BEFORE compiling the Octopus:
+  mkdir -p ~/firmware-backups/toolhead
+  cp .config ~/firmware-backups/toolhead/klipper.config
+  cp out/klipper.bin ~/firmware-backups/toolhead/klipper.bin
+Only treat the backup as known-good after connection is verified.
+
+3. BTT OCTOPUS (USB)
+Serial: /dev/serial/by-id/usb-Klipper_stm32f446xx_3E0053000451343437373238-if00
+Menuconfig settings (standard factory bootloader assumption):
+  Extra low-level options: enabled
+  Architecture: STMicroelectronics STM32
+  Processor: STM32F446
+  Bootloader offset: 32 KiB
+  Clock: 12 MHz crystal
+  Communication: USB (PA11/PA12)
+  Startup GPIO pins: blank (do not reuse RP2040 pins)
+  cd ~/klipper
+If known-good backup exists:
+  cp ~/firmware-backups/octopus/klipper.config .config
+  make clean
+  make menuconfig
+Otherwise run make clean and make menuconfig and enter settings above.
+Save and exit, then:
+  make -j4
+  cat out/defconfig
+  ls -l /dev/serial/by-id/
+With heater outputs safely disconnected and Klipper stopped:
+  make flash FLASH_DEVICE=/dev/serial/by-id/usb-Klipper_stm32f446xx_3E0053000451343437373238-if00
+Expected flash address: 0x08008000.
+If File downloaded successfully appears followed by can't detach / Error 255,
+check USB before reflashing. This happened during the previous update.
+  ls -l /dev/serial/by-id/
+  lsusb
+Normal Octopus USB ID: 1d50:614e. DFU ID: 0483:df11.
+If normal serial ID returns, proceed to verification rather than reflash.
+If still in DFU, power cycle safely. If manual DFU is needed, follow the
+board's BOOT0 procedure with heaters disconnected, confirm 0483:df11,
+then (only if this is the intended DFU device):
+  make flash FLASH_DEVICE=0483:df11
+Remove any BOOT0 jumper with power off before normal startup.
+Save configuration after successful verification:
+  mkdir -p ~/firmware-backups/octopus
+  cp .config ~/firmware-backups/octopus/klipper.config
+  cp out/klipper.bin ~/firmware-backups/octopus/klipper.bin
+
+4. FINAL VERIFICATION
+With boards in normal mode, power down before reconnecting heaters.
+Restore power and start Klipper:
+  sudo systemctl start klipper
+  grep -E 'Loaded MCU|Starting serial connect' ~/printer_data/logs/klippy.log | tail -20
+Confirm both MCUs connect and versions match the host build.
+Check Mainsail Ready, plausible temperatures, fans, heaters and homing
+before printing. Do not assume USB enumeration proves the firmware version.
+
+5. CAN RECOVERY IF TOOLHEAD DISAPPEARS
+Stop Klipper. Check:
+  ip -details -statistics link show can0
+  grep -E 'CANBUS|FLASH_START|INITIAL_PINS' ~/klipper/.config
+Only inspect .config if it is the toolhead build, not Octopus.
+ERROR-PASSIVE / Errno 105 can indicate missing CAN acknowledgements;
+queue length 128 was already correct. Do not blindly increase it.
+Check correct pins and bitrate. Rebuild toolhead firmware as in section 2.
+If the bad application cannot enter Katapult remotely, use the board's
+Katapult entry procedure (double reset only if enabled).
+  sudo ip link set can0 down
+  sudo ip link set can0 up
+  python3 ~/klipper/lib/katapult/flashtool.py -i can0 -q
+If UUID 4162d47bf5d5 responds, flash corrected firmware as in section 2.
+If not, power cycle CAN hardware and verify wiring/power/termination.
+USB BOOTSEL recovery may be needed; consult exact board documentation.
+Do not erase or reinstall Katapult unnecessarily.
+
+Reference: https://www.klipper3d.org/CANBUS_Troubleshooting.html
+https://github.com/Arksine/katapult
+https://github.com/bigtreetech/BIGTREETECH-OCTOPUS-V1.0
